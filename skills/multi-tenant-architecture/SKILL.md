@@ -26,12 +26,14 @@ Read the matching reference file when the task enters that area:
 
 - **Derive tenant from verified identity**: Extract the active `tenant_id` only from a cryptographically verified token or server-side session membership check. Ignore or reject client-supplied `tenant_id` values in request bodies, query strings, or headers unless verified against the caller's membership list.
 - **Scope authorization to the active tenant**: Evaluate every permission check as `(user, active_tenant, permission)`, never as a global role.
-- **Prevent IDOR by construction**: Fetch and mutate records by `(id, tenant_id)` or under an active database RLS session, never by bare `id` alone.
+- **Prevent IDOR and existence leaks by construction**: Fetch and mutate records by `(id, tenant_id)` or under an active database RLS session, never by bare `id` alone. Return `404 Not Found` (not `403 Forbidden`) when a lookup misses the active tenant so callers cannot enumerate whether another tenant's ID exists.
+- **Isolate subdomain cookies**: On subdomain-based tenancy (`a.app.com`, `b.app.com`), set host-only cookies (omit `Domain`) and verify that the request host matches the verified token's `tenant_id`.
 
 ## 3. Enforce Isolation at the Data Layer (Defense in Depth)
 
-- **Database safety net**: Never rely on engineers remembering `WHERE tenant_id = ?` on every query. Use PostgreSQL Row-Level Security (RLS) bound to a request-scoped connection/transaction setting (`SET LOCAL app.current_tenant = ...`), or separate schemas/databases (Oracle PDB, Cloudflare Durable Objects SQLite, Spanner interleaved tables or per-tenant DBs).
-- **Avoid global admin bypasses on request paths**: Run web request queries under a non-owner database role so RLS policies actually execute. Reserve owner/bypass roles strictly for migrations and system retention sweeps.
+- **Database safety net**: Never rely on engineers remembering `WHERE tenant_id = ?` on every query. Use PostgreSQL Row-Level Security (RLS) bound to a single transaction via `SET LOCAL app.current_tenant = ...`, or separate schemas/databases (Oracle PDB, Cloudflare Durable Objects SQLite, Spanner interleaved tables or per-tenant DBs).
+- **Composite keys and tenant-scoped uniqueness**: Define composite foreign keys `(tenant_id, parent_id)` so Tenant A cannot link a child row to Tenant B's parent ID, and scope `UNIQUE` constraints to `(tenant_id, column)` so tenants never collide on slugs, SKUs, or role names.
+- **Avoid global admin bypasses on request paths**: Run web request queries under a non-owner database role without `BYPASSRLS` so RLS policies actually execute. Reserve owner/bypass roles strictly for migrations and system retention sweeps.
 
 ## 4. Isolate Every Side-Channel (Where AI-Built Apps Leak)
 
@@ -57,7 +59,7 @@ Multi-tenancy breaks outside the primary SQL database more often than inside it.
 When auditing a multi-tenant repo, inspect every boundary below and report file-and-line findings with fixes:
 1. Tenant entity, multi-org membership model, and Silo/Pool/Bridge choice documented and consistent.
 2. Tenant context derived strictly from verified auth tokens/sessions (zero client-trusted `tenant_id`).
-3. Database-layer isolation enforced (RLS under non-owner role, or isolated schemas/DBs) with no bare-ID queries.
-4. File storage, Redis/HTTP caches, background queues/cron jobs, and AI/vector search all strictly tenant-scoped.
-5. Per-tenant rate limiting/quotas and control-plane vs. data-plane separation in place.
+3. Database-layer isolation enforced (RLS under non-owner role inside single-transaction `SET LOCAL`, composite foreign keys, tenant-scoped unique constraints, zero bare-ID queries).
+4. File storage, Redis/HTTP caches, background queues/cron jobs, subdomain cookies, and AI/vector search all strictly tenant-scoped.
+5. Per-tenant rate limiting/quotas, `404` anti-enumeration on cross-tenant lookups, and control-plane vs. data-plane separation in place.
 6. Automated cross-tenant negative tests passing across API, storage, cache, and background workers.
